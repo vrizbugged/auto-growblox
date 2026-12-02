@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.graphics.PointF
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -23,15 +24,13 @@ class HoldMacroAccessibilityService : AccessibilityService() {
     @Volatile
     private var currentMacroId: Int? = null
 
+    @Volatile
+    private var lastStopFromCancelAtMs: Long = 0L
+
     private var sessionId = 0L
     private var activePoints: List<PointF> = emptyList()
     private var gestureInFlight = false
-
-    private val resumeRunnable = Runnable {
-        if (holding && activePoints.isNotEmpty()) {
-            dispatchFreshHold(sessionId, activePoints)
-        }
-    }
+    private var pendingReleaseRunnable: Runnable? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -60,13 +59,17 @@ class HoldMacroAccessibilityService : AccessibilityService() {
 
     fun getActiveMacroId(): Int? = if (holding) currentMacroId else null
 
+    fun wasRecentlyCancelled(windowMs: Long = 650L): Boolean {
+        return SystemClock.uptimeMillis() - lastStopFromCancelAtMs < windowMs
+    }
+
     fun startHold(macroId: Int, points: List<PointF>): Boolean {
         if (points.isEmpty()) return false
 
         val maxStrokes = GestureDescription.getMaxStrokeCount().coerceAtLeast(1)
         val clamped = clampPoints(points.take(maxStrokes))
 
-        mainHandler.removeCallbacks(resumeRunnable)
+        cancelPendingRelease()
         sessionId++
         val thisSession = sessionId
         holding = true
@@ -83,30 +86,52 @@ class HoldMacroAccessibilityService : AccessibilityService() {
         return ok
     }
 
-    fun stopHold() {
+    fun stopHold(fromCancel: Boolean = false) {
         val wasHolding = holding || gestureInFlight
-        mainHandler.removeCallbacks(resumeRunnable)
+        cancelPendingRelease()
         sessionId++
         holding = false
         currentMacroId = null
 
         val releasePoints = activePoints
         activePoints = emptyList()
+        val hadInFlight = gestureInFlight
+        gestureInFlight = false
 
-        // If a multi-second slice is still in-flight, dispatch a 1ms tap at the first held point
-        // so Android cancels the ongoing hold immediately and lifts all pointers.
-        if (gestureInFlight && releasePoints.isNotEmpty()) {
-            gestureInFlight = false
-            val p = releasePoints.first()
-            val path = Path().apply { moveTo(p.x, p.y) }
-            val releaseStroke = GestureDescription.StrokeDescription(path, 0L, 1L, false)
-            val gesture = GestureDescription.Builder().addStroke(releaseStroke).build()
-            dispatchGesture(gesture, null, mainHandler)
+        // Dispatch a short non-continuing tap across ALL previously held points so Android cancels
+        // any open multi-touch hold and games like Roblox receive a clean ACTION_UP for every button.
+        if (releasePoints.isNotEmpty() && (hadInFlight || fromCancel)) {
+            if (fromCancel) {
+                val releaseTask = Runnable {
+                    if (!holding) {
+                        dispatchCleanRelease(releasePoints)
+                    }
+                }
+                pendingReleaseRunnable = releaseTask
+                mainHandler.postDelayed(releaseTask, RELEASE_AFTER_CANCEL_DELAY_MS)
+            } else {
+                dispatchCleanRelease(releasePoints)
+            }
         }
 
         if (wasHolding) {
             notifyStateChanged()
         }
+    }
+
+    private fun cancelPendingRelease() {
+        pendingReleaseRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingReleaseRunnable = null
+    }
+
+    private fun dispatchCleanRelease(points: List<PointF>) {
+        if (points.isEmpty()) return
+        val builder = GestureDescription.Builder()
+        for (p in points) {
+            val path = Path().apply { moveTo(p.x, p.y) }
+            builder.addStroke(GestureDescription.StrokeDescription(path, 0L, RELEASE_TAP_MS, false))
+        }
+        dispatchGesture(builder.build(), null, mainHandler)
     }
 
     private fun dispatchFreshHold(thisSession: Long, points: List<PointF>): Boolean {
@@ -141,7 +166,7 @@ class HoldMacroAccessibilityService : AccessibilityService() {
                 }
                 val continuedOk = dispatchStrokes(thisSession, points, continued)
                 if (!continuedOk) {
-                    mainHandler.postDelayed(resumeRunnable, RESUME_DELAY_MS)
+                    stopHold(fromCancel = false)
                 }
             }
 
@@ -150,9 +175,9 @@ class HoldMacroAccessibilityService : AccessibilityService() {
                 if (!holding || sessionId != thisSession) return
 
                 // Android cancels accessibility gestures when the user physically touches the screen.
-                // Delay briefly so an intentional tap on the Stop button cancels resumeRunnable cleanly.
-                mainHandler.removeCallbacks(resumeRunnable)
-                mainHandler.postDelayed(resumeRunnable, RESUME_DELAY_MS)
+                // Stop cleanly instead of fighting the user's Pause/Stop tap.
+                lastStopFromCancelAtMs = SystemClock.uptimeMillis()
+                stopHold(fromCancel = true)
             }
         }, mainHandler)
 
@@ -171,7 +196,8 @@ class HoldMacroAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val SLICE_DURATION_MS = 10_000L
-        private const val RESUME_DELAY_MS = 350L
+        private const val RELEASE_TAP_MS = 25L
+        private const val RELEASE_AFTER_CANCEL_DELAY_MS = 160L
 
         @Volatile
         var instance: HoldMacroAccessibilityService? = null

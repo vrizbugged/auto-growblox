@@ -248,7 +248,7 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
 
         attachHudDragListener(hudDragHandle)
         attachDragOrClick(btnShowHud) { setHudHidden(false) }
-        attachDragOrClick(btnMiniToggleHold) { toggleHoldSelectedMacro() }
+        attachHoldButtonTouchListener(btnMiniToggleHold, allowDrag = true)
 
         btnSaveHud.setOnClickListener {
             saveSetup()
@@ -267,7 +267,7 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
         btnCancelMacroEdit.setOnClickListener { closeMacroEditor() }
         btnApplyMacroEdit.setOnClickListener { applyMacroEditorChanges() }
         btnDeleteMacro.setOnClickListener { deleteEditingMacro() }
-        btnToggleHold.setOnClickListener { toggleHoldSelectedMacro() }
+        attachHoldButtonTouchListener(btnToggleHold, allowDrag = false)
 
         windowManager.addView(hudView, hudParams)
     }
@@ -292,6 +292,57 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
                         startX + (event.rawX - downRawX).roundToInt(),
                         startY + (event.rawY - downRawY).roundToInt()
                     )
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun attachHoldButtonTouchListener(view: View, allowDrag: Boolean) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        var stoppedOnDown = false
+
+        view.setOnTouchListener { _, event ->
+            val svc = HoldMacroAccessibilityService.instance
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = hudParams.x
+                    startY = hudParams.y
+                    moved = false
+                    stoppedOnDown = if (svc != null && svc.isHolding()) {
+                        // Stop immediately on finger-down so Stop/Pause never fights ACTION_UP.
+                        svc.stopHold()
+                        true
+                    } else {
+                        false
+                    }
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (allowDrag) {
+                        val dx = event.rawX - downRawX
+                        val dy = event.rawY - downRawY
+                        if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                            moved = true
+                        }
+                        if (moved) {
+                            moveHudBy(startX + dx.roundToInt(), startY + dy.roundToInt())
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    // Never restart if this tap just stopped/cancelled an active hold.
+                    if (!moved && !stoppedOnDown && svc?.wasRecentlyCancelled() != true) {
+                        startSelectedOrShowError()
+                    }
                     true
                 }
                 else -> false
@@ -775,7 +826,7 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
         }
     }
 
-    private fun toggleHoldSelectedMacro() {
+    private fun startSelectedOrShowError() {
         val svc = HoldMacroAccessibilityService.instance
         if (svc == null) {
             Toast.makeText(
@@ -849,14 +900,14 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
             btnToggleHold.text = "■ STOP HOLD"
             btnToggleHold.setTextColor(Color.parseColor("#EF4444"))
             btnToggleHold.setBackgroundResource(R.drawable.bg_macro_normal)
-            btnMiniToggleHold.text = "■"
+            btnMiniToggleHold.text = "■ Stop"
             btnMiniToggleHold.setTextColor(Color.parseColor("#EF4444"))
         } else {
             val macroName = getSelectedMacro()?.name ?: "No Macro"
             btnToggleHold.text = "▶ HOLD: $macroName"
             btnToggleHold.setTextColor(Color.parseColor("#22C55E"))
             btnToggleHold.setBackgroundResource(R.drawable.bg_macro_selected)
-            btnMiniToggleHold.text = "▶"
+            btnMiniToggleHold.text = "▶ Play"
             btnMiniToggleHold.setTextColor(Color.parseColor("#22C55E"))
         }
     }
