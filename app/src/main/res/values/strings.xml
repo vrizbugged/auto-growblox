@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Auto Growblox</string>
+    <string name="accessibility_service_label">Auto Growblox Hold Macro</string>
+    <string name="accessibility_service_description">Allows Auto Growblox to continuously hold your selected target button placements simultaneously during macros.</string>
+</resources>
