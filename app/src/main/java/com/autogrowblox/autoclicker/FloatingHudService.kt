@@ -305,7 +305,7 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
         var startX = 0
         var startY = 0
         var moved = false
-        var stoppedOnDown = false
+        var blockStartOnThisTap = false
 
         view.setOnTouchListener { _, event ->
             val svc = HoldMacroAccessibilityService.instance
@@ -316,12 +316,10 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
                     startX = hudParams.x
                     startY = hudParams.y
                     moved = false
-                    stoppedOnDown = if (svc != null && svc.isHolding()) {
+                    blockStartOnThisTap = svc != null && (svc.isHolding() || svc.wasRecentlyCancelled())
+                    if (svc != null && svc.isHolding()) {
                         // Stop immediately on finger-down so Stop/Pause never fights ACTION_UP.
                         svc.stopHold()
-                        true
-                    } else {
-                        false
                     }
                     true
                 }
@@ -340,10 +338,14 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
                 }
                 MotionEvent.ACTION_UP -> {
                     // Never restart if this tap just stopped/cancelled an active hold.
-                    if (!moved && !stoppedOnDown && svc?.wasRecentlyCancelled() != true) {
+                    if (!moved && !blockStartOnThisTap && svc?.isHolding() != true && svc?.wasRecentlyCancelled() != true) {
                         startSelectedOrShowError()
                     }
                     true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    blockStartOnThisTap = true
+                    false
                 }
                 else -> false
             }
@@ -612,13 +614,13 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
     }
 
     private fun setHudFocusable(focusable: Boolean) {
+        val baseFlags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
         val desiredFlags = if (focusable) {
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            baseFlags
         } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            baseFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
         if (hudParams.flags != desiredFlags) {
             hudParams.flags = desiredFlags
@@ -889,10 +891,10 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
             tvAccessibilityHint.setTextColor(Color.parseColor("#EF4444"))
         } else if (holding) {
             val activeName = setup.macros.find { it.id == activeMacroId }?.name ?: "Macro"
-            tvAccessibilityHint.text = "Holding: $activeName"
+            tvAccessibilityHint.text = "Holding: $activeName (Vol- also stops)"
             tvAccessibilityHint.setTextColor(Color.parseColor("#22C55E"))
         } else {
-            tvAccessibilityHint.text = "Accessibility: Ready (Hold Mode)"
+            tvAccessibilityHint.text = "Ready • Tap HOLD (Vol- stops)"
             tvAccessibilityHint.setTextColor(Color.parseColor("#94A3B8"))
         }
 
@@ -928,13 +930,13 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
         y: Int,
         focusable: Boolean
     ): WindowManager.LayoutParams {
+        val baseFlags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
         val flags = if (focusable) {
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            baseFlags
         } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            baseFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         }
         return WindowManager.LayoutParams(
             width,
