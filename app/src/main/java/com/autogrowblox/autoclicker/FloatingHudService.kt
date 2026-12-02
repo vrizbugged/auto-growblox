@@ -57,6 +57,8 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
     private lateinit var btnApplyMacroEdit: View
     private lateinit var btnToggleHold: TextView
     private lateinit var tvAccessibilityHint: TextView
+    private lateinit var btnMiniMacro1: TextView
+    private lateinit var btnMiniMacro2: TextView
     private lateinit var btnMiniToggleHold: TextView
     private lateinit var btnShowHud: TextView
 
@@ -235,6 +237,8 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
         btnApplyMacroEdit = hudView.findViewById(R.id.btnApplyMacroEdit)
         btnToggleHold = hudView.findViewById(R.id.btnToggleHold)
         tvAccessibilityHint = hudView.findViewById(R.id.tvAccessibilityHint)
+        btnMiniMacro1 = hudView.findViewById(R.id.btnMiniMacro1)
+        btnMiniMacro2 = hudView.findViewById(R.id.btnMiniMacro2)
         btnMiniToggleHold = hudView.findViewById(R.id.btnMiniToggleHold)
         btnShowHud = hudView.findViewById(R.id.btnShowHud)
 
@@ -248,6 +252,8 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
 
         attachHudDragListener(hudDragHandle)
         attachDragOrClick(btnShowHud) { setHudHidden(false) }
+        attachMiniMacroShortcutListener(btnMiniMacro1, macroIndex = 0)
+        attachMiniMacroShortcutListener(btnMiniMacro2, macroIndex = 1)
         attachHoldButtonTouchListener(btnMiniToggleHold, allowDrag = true)
 
         btnSaveHud.setOnClickListener {
@@ -293,6 +299,77 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
                         startY + (event.rawY - downRawY).roundToInt()
                     )
                     true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun attachMiniMacroShortcutListener(view: View, macroIndex: Int) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        var blockStartOnThisTap = false
+
+        view.setOnTouchListener { _, event ->
+            val targetMacro = setup.macros.getOrNull(macroIndex)
+            val svc = HoldMacroAccessibilityService.instance
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = hudParams.x
+                    startY = hudParams.y
+                    moved = false
+
+                    val targetId = targetMacro?.id
+                    val isHoldingThis = svc != null && svc.isHolding() && svc.getActiveMacroId() == targetId
+                    val recentlyCancelledThis = svc != null && targetId != null &&
+                        svc.wasRecentlyCancelled(macroId = targetId)
+                    blockStartOnThisTap = isHoldingThis || recentlyCancelledThis
+                    if (isHoldingThis) {
+                        svc?.stopHold()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        moved = true
+                    }
+                    if (moved) {
+                        moveHudBy(startX + dx.roundToInt(), startY + dy.roundToInt())
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved && !blockStartOnThisTap && targetMacro != null) {
+                        val targetId = targetMacro.id
+                        val isHoldingThis = svc != null && svc.isHolding() && svc.getActiveMacroId() == targetId
+                        val recentlyCancelledThis = svc != null && svc.wasRecentlyCancelled(macroId = targetId)
+                        if (!isHoldingThis && !recentlyCancelledThis) {
+                            if (svc == null) {
+                                Toast.makeText(
+                                    this,
+                                    "Enable Accessibility Service in Auto Growblox first",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                setup.selectedMacroId = targetId
+                                saveSetup()
+                                renderHud()
+                                startMacroHold(targetMacro)
+                            }
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    blockStartOnThisTap = true
+                    false
                 }
                 else -> false
             }
@@ -911,6 +988,47 @@ class FloatingHudService : Service(), HoldMacroAccessibilityService.StateListene
             btnToggleHold.setBackgroundResource(R.drawable.bg_macro_selected)
             btnMiniToggleHold.text = "▶ Play"
             btnMiniToggleHold.setTextColor(Color.parseColor("#22C55E"))
+        }
+
+        updateMinimizedShortcutsUi(holding, activeMacroId)
+    }
+
+    private fun updateMinimizedShortcutsUi(holding: Boolean, activeMacroId: Int?) {
+        val m1 = setup.macros.getOrNull(0)
+        val m2 = setup.macros.getOrNull(1)
+
+        updateMiniShortcutButton(btnMiniMacro1, m1, "M1", holding, activeMacroId)
+        updateMiniShortcutButton(btnMiniMacro2, m2, "M2", holding, activeMacroId)
+
+        val showFallback = setup.macros.isEmpty() ||
+            (holding && activeMacroId != m1?.id && activeMacroId != m2?.id)
+        btnMiniToggleHold.visibility = if (showFallback) View.VISIBLE else View.GONE
+    }
+
+    private fun updateMiniShortcutButton(
+        button: TextView,
+        macro: MacroConfig?,
+        shortTag: String,
+        holding: Boolean,
+        activeMacroId: Int?
+    ) {
+        if (macro == null) {
+            button.visibility = View.GONE
+            return
+        }
+        button.visibility = View.VISIBLE
+        val isActive = holding && activeMacroId == macro.id
+        val isSelected = setup.selectedMacroId == macro.id
+        if (isActive) {
+            button.text = "■ $shortTag"
+            button.setTextColor(Color.parseColor("#EF4444"))
+            button.setBackgroundResource(R.drawable.bg_macro_normal)
+        } else {
+            button.text = "▶ $shortTag"
+            button.setTextColor(Color.parseColor("#22C55E"))
+            button.setBackgroundResource(
+                if (isSelected) R.drawable.bg_macro_selected else R.drawable.bg_macro_normal
+            )
         }
     }
 

@@ -28,6 +28,9 @@ class HoldMacroAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastStopFromCancelAtMs: Long = 0L
 
+    @Volatile
+    private var lastCancelledMacroId: Int? = null
+
     private var sessionId = 0L
     private var consumedVolumeDownPress = false
 
@@ -73,8 +76,10 @@ class HoldMacroAccessibilityService : AccessibilityService() {
 
     fun getActiveMacroId(): Int? = if (holding) currentMacroId else null
 
-    fun wasRecentlyCancelled(windowMs: Long = 1200L): Boolean {
-        return SystemClock.uptimeMillis() - lastStopFromCancelAtMs < windowMs
+    fun wasRecentlyCancelled(windowMs: Long = 1200L, macroId: Int? = null): Boolean {
+        val recent = SystemClock.uptimeMillis() - lastStopFromCancelAtMs < windowMs
+        if (!recent) return false
+        return macroId == null || lastCancelledMacroId == macroId
     }
 
     fun startHold(macroId: Int, points: List<PointF>): Boolean {
@@ -159,6 +164,7 @@ class HoldMacroAccessibilityService : AccessibilityService() {
                 if (sessionId != thisSession) return
                 if (holding) {
                     lastStopFromCancelAtMs = SystemClock.uptimeMillis()
+                    lastCancelledMacroId = currentMacroId
                     stopHold()
                 }
             }
